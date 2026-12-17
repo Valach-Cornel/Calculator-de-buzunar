@@ -19,6 +19,7 @@
 #include "keypad.h"
 #include "shake.h"
 #include "splash.h"
+#include "persist.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -69,39 +70,67 @@ static void MX_SPI5_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+static uint32_t saved_cnt = 0;   /* ultima stare scrisa in SRAM-ul de backup */
+
+/* salveaza starea (Ans, M, istoric, mod) daca s-a schimbat ceva */
+static void save_if_changed(void)
+{
+  if (calc_change_count() != saved_cnt) {
+    persist_save();
+    saved_cnt = calc_change_count();
+  }
+}
+
 /* Proceseaza o tasta, indiferent daca vine de la touch sau de la tastatura fizica */
 static void handle_key(char key)
 {
-  if (key == KEY_ANS) {
-    calc_append_answer();
-    ui_update_display();
+  if (key == K_SHIFT) {                 /* SHIFT de pe ecran: aceeasi stare ca '*' de pe tastatura */
+    keypad_set_shift(!keypad_shift_active());
     return;
   }
+  keypad_clear_shift();                 /* SHIFT se aplica o singura data */
 
   calc_event_t ev = calc_press_key(key);
   ui_update_display();
 
-  if (key == 'C') {
-    HAL_GPIO_WritePin(GPIOG, LD3_Pin | LD4_Pin, GPIO_PIN_RESET);
-  } else if (ev == CALC_EVT_RESULT) {
-    HAL_GPIO_WritePin(GPIOG, LD3_Pin, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(GPIOG, LD4_Pin, GPIO_PIN_RESET);
-    printf("[CALC] %s = %s (%s)\r\n", calc_get_expr(), calc_get_result(), calc_get_hexbin());
-  } else if (ev == CALC_EVT_ERROR) {
-    HAL_GPIO_WritePin(GPIOG, LD4_Pin, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(GPIOG, LD3_Pin, GPIO_PIN_RESET);
-    printf("[CALC] %s = %s\r\n", calc_get_expr(), calc_get_result());
+  switch (ev) {
+    case CALC_EVT_RESULT:
+      HAL_GPIO_WritePin(GPIOG, LD3_Pin, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOG, LD4_Pin, GPIO_PIN_RESET);
+      printf("[CALC] %s = %s (%s)\r\n", calc_get_expr(), calc_get_result(), calc_get_info());
+      break;
+    case CALC_EVT_ERROR:
+      HAL_GPIO_WritePin(GPIOG, LD4_Pin, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(GPIOG, LD3_Pin, GPIO_PIN_RESET);
+      printf("[CALC] %s = %s (%s)\r\n", calc_get_expr(), calc_get_result(), calc_get_info());
+      break;
+    case CALC_EVT_MODE:
+    case CALC_EVT_MEMORY:
+      printf("[CALC] %s\r\n", calc_get_info());
+      break;
+    case CALC_EVT_HIST:
+      if (calc_hist_active())
+        printf("[HIST] %d/%d: %s = %s\r\n", calc_hist_pos() + 1, calc_hist_count(),
+               calc_get_expr(), calc_get_result());
+      break;
+    default:
+      if (key == K_CLR) HAL_GPIO_WritePin(GPIOG, LD3_Pin | LD4_Pin, GPIO_PIN_RESET);
+      break;
   }
+
+  save_if_changed();
 }
 
-/* Scuturare detectata: golim calculatorul (echivalent cu tasta C) */
+/* Scuturare detectata: golim calculatorul (echivalent cu tasta AC).
+   Ans, memoria si istoricul raman. */
 static void handle_shake(void)
 {
-  calc_init();
+  calc_press_key(K_CLR);
   keypad_clear_shift();
   ui_set_shift(0);
   ui_update_display();
   ui_show_message("SCUTURAT -> STERS");
+  HAL_GPIO_WritePin(GPIOG, LD3_Pin | LD4_Pin, GPIO_PIN_RESET);
   printf("[SHAKE] calculator golit\r\n");
 
   /* feedback: ambele LED-uri clipesc scurt de doua ori */
@@ -155,22 +184,43 @@ int main(void)
   BSP_LCD_DisplayOn();
   BSP_TS_Init(BSP_LCD_GetXSize(), BSP_LCD_GetYSize());
 
+  /* butonul USER tinut apasat la pornire = se sterg datele salvate */
+  uint8_t factory_reset = (HAL_GPIO_ReadPin(USER_GPIO_Port, USER_Pin) == GPIO_PIN_SET);
+
   /* fereastra de pornire (5 s) – apare la alimentare si dupa fiecare reset */
   splash_show();
 
   calc_init();
+  if (persist_init() && !factory_reset) {
+    printf("Stare restaurata din SRAM-ul de backup: mod %s, M = %g, %d calcule in istoric\r\n",
+           calc_mode_name(calc_get_mode()), calc_get_mem(), calc_hist_count());
+  } else {
+    if (factory_reset) {
+      persist_erase();
+      calc_init();
+      printf("Buton USER apasat la pornire: datele salvate au fost sterse\r\n");
+    } else {
+      printf("Nicio stare salvata valida: pornire cu valori implicite\r\n");
+    }
+    persist_save();
+  }
+  saved_cnt = calc_change_count();
   ui_init();
+  if (factory_reset) ui_show_message("DATE SALVATE STERSE");
 
   keypad_init();
   printf("Tastatura 4x4: A=+ B=- C=* D=/ #='=' *=SHIFT\r\n");
-  printf("  SHIFT+1=( SHIFT+2=) SHIFT+3=<- SHIFT+0=. SHIFT+#=C SHIFT+A=Ans\r\n");
+  printf("  SHIFT+1=( SHIFT+2=) SHIFT+3=DEL SHIFT+0=. SHIFT+#=AC SHIFT+A=Ans\r\n");
+  printf("  SHIFT+4=MODE SHIFT+5=MR SHIFT+6=M+ SHIFT+B=M- SHIFT+C=MC SHIFT+7=HIST\r\n");
+  printf("  SHIFT+8=^ / WORD  SHIFT+9=sqrt / MOD  SHIFT+D=DRG / BASE (STD-SCI / PRG)\r\n");
 
   if (shake_init())
-    printf("Giroscop OK (ID 0x%02X): scutura placa pentru a goli calculatorul\r\n", shake_sensor_id());
+    printf("Giroscop OK (ID 0x%02X): scutura placa pentru a goli calculatorul,\r\n"
+           "  inclina placa pentru a rasfoi istoricul (cand e deschis)\r\n", shake_sensor_id());
   else
-    printf("Giroscop negasit (ID 0x%02X): functia de scuturare e dezactivata\r\n", shake_sensor_id());
+    printf("Giroscop negasit (ID 0x%02X): scuturarea si inclinarea sunt dezactivate\r\n", shake_sensor_id());
 
-  uint8_t user_btn_prev = 0;
+  uint8_t user_btn_prev = factory_reset;   /* nu inseram Ans daca butonul era tinut la pornire */
   int     shift_prev = 0;
   /* USER CODE END 2 */
 
@@ -198,18 +248,25 @@ int main(void)
 	      shift_prev = shift_now;
 	  }
 
-	  /* 3) Scuturare -> golire */
-	  if (shake_poll(HAL_GetTick())) {
-	      handle_shake();
-	      shift_prev = 0;
+	  /* 3) Giroscop: scuturare -> golire; cu istoricul deschis, inclinare -> rasfoire */
+	  switch (motion_poll(HAL_GetTick(), calc_hist_active())) {
+	      case MOTION_SHAKE:
+	          handle_shake();
+	          shift_prev = 0;
+	          break;
+	      case MOTION_TILT_PREV:
+	          handle_key(K_HPREV);
+	          break;
+	      case MOTION_TILT_NEXT:
+	          handle_key(K_HNEXT);
+	          break;
+	      default:
+	          break;
 	  }
 
 	  /* Butonul USER: lipeste ultimul rezultat (Ans) in expresie */
 	  uint8_t user_btn_now = (HAL_GPIO_ReadPin(USER_GPIO_Port, USER_Pin) == GPIO_PIN_SET);
-	  if (user_btn_now && !user_btn_prev) {
-	      calc_append_answer();
-	      ui_update_display();
-	  }
+	  if (user_btn_now && !user_btn_prev) handle_key(K_ANS);
 	  user_btn_prev = user_btn_now;
 
 	  HAL_Delay(25);

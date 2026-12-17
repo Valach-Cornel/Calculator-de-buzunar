@@ -109,15 +109,25 @@ static char kp_translate(char raw)
     }
 
     if (kp_shift) {
+        int prg = (calc_get_mode() == CALC_MODE_PRG);
         kp_shift = 0;
         switch (raw) {
             case '1': return '(';
             case '2': return ')';
-            case '3': return '<';
-            case 'A': return KEY_ANS;
+            case '3': return K_DEL;
+            case 'A': return K_ANS;
+            case '4': return K_MODE;
+            case '5': return K_MR;
+            case '6': return K_MPLUS;
+            case 'B': return K_MMINUS;
+            case '7': return K_HIST;
+            case '8': return prg ? K_WORD : '^';
+            case '9': return prg ? '%'    : 'q';     /* MOD / radical */
+            case 'C': return K_MC;
             case '0': return '.';
-            case '#': return 'C';
-            default:  break;          /* restul tastelor: functia normala */
+            case '#': return K_CLR;
+            case 'D': return prg ? K_BASE : K_DRG;
+            default:  break;
         }
     }
 
@@ -126,7 +136,7 @@ static char kp_translate(char raw)
         case 'B': return '-';
         case 'C': return '*';
         case 'D': return '/';
-        case '#': return '=';
+        case '#': return K_EQ;
         default:  return raw;         /* cifrele */
     }
 }
@@ -152,3 +162,4 @@ char keypad_poll(void)
 
 int  keypad_shift_active(void) { return kp_shift; }
 void keypad_clear_shift(void)  { kp_shift = 0; }
+void keypad_set_shift(int on)  { kp_shift = on ? 1 : 0; }
